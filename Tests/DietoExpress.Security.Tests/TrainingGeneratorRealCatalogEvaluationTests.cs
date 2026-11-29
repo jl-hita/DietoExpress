@@ -40,6 +40,7 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         }
 
         var scenarioResults = new List<RealCatalogScenarioResult>();
+        var priorityScenarioResults = new List<RealCatalogPriorityScenarioResult>();
         var catalogReviewExceptions = new List<RealCatalogReviewException>();
         var catalogImageMissingIds = new List<string>();
         var catalogSingleImageOnlyIds = new List<string>();
@@ -378,12 +379,24 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
                     session.EstimatedDurationMinutes,
                     session.Exercises.Select(exercise => new RealCatalogExerciseResult(
                         exercise.ExerciseId,
+                        exercise.CatalogVersion,
                         exercise.ExerciseNameSnapshot,
+                        exercise.Order,
                         exercise.Sets,
                         exercise.MinRepetitions,
                         exercise.MaxRepetitions,
+                        exercise.TargetRepetitionsInReserve,
+                        exercise.RestSeconds,
+                        exercise.ProgressionRule.ToString(),
+                        exercise.SelectionRationale,
                         exercise.PrimaryMuscleGroups.Select(muscle => muscle.ToString()).ToArray(),
-                        exercise.SecondaryMuscleGroups.Select(muscle => muscle.ToString()).ToArray())).ToArray()))
+                        exercise.SecondaryMuscleGroups.Select(muscle => muscle.ToString()).ToArray(),
+                        exercise.SmallestLoadIncrementKg,
+                        exercise.MaximumLoadIncreasePercent,
+                        exercise.WarmupSets,
+                        exercise.WarmupNote,
+                        exercise.TargetLoadKg,
+                        exercise.LoadBasis)).ToArray()))
                     .ToArray();
 
                 scenarioResults.Add(new RealCatalogScenarioResult(
@@ -405,6 +418,9 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
                     secondaryMuscleSetExposurePerWeek,
                     sessionDetails));
             }
+
+            foreach (var priorityCase in PriorityScenarioCases())
+                priorityScenarioResults.Add(GeneratePriorityScenario(priorityCase, scenarioProfiles, candidates));
         }
         finally
         {
@@ -415,7 +431,7 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         }
 
         var report = new RealCatalogEvaluationReport(
-            "training-generator-real-catalog-evaluation-v11",
+            "training-generator-real-catalog-evaluation-v12",
             DateTimeOffset.UtcNow,
             ExerciseCatalogService.SourceUrl,
             reviewStats?.repDbTotal ?? 0,
@@ -441,7 +457,8 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
             scenarioResults.Count(result => result.Succeeded),
             scenarioResults.Sum(result => result.Errors.Count),
             scenarioResults.Sum(result => result.Warnings.Count),
-            scenarioResults);
+            scenarioResults,
+            priorityScenarioResults);
 
         var configuredPath = Environment.GetEnvironmentVariable("TRAINING_GENERATOR_REAL_CATALOG_REPORT_PATH");
         if (!string.IsNullOrWhiteSpace(configuredPath))
@@ -466,13 +483,14 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
             report.SuccessfulScenarios,
             report.GenerationErrorCount,
             report.QualityWarningCount,
+            PriorityScenarioCount = report.PriorityScenarios.Count,
             MaximumEstimatedMinutes = scenarioResults.Where(result => result.MaximumEstimatedMinutes.HasValue)
                 .Select(result => result.MaximumEstimatedMinutes!.Value)
                 .DefaultIfEmpty(0)
                 .Max()
         }));
 
-        Assert.Equal("training-generator-real-catalog-evaluation-v11", report.SchemaVersion);
+        Assert.Equal("training-generator-real-catalog-evaluation-v12", report.SchemaVersion);
         Assert.Equal(expectedScenarioCount, report.ScenarioCount);
         Assert.Equal(supportedSplitDaySets.Count,
             scenarioResults.Select(result => (result.Split, result.TrainingDaysPerWeek)).Distinct().Count());
@@ -490,6 +508,24 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         });
         Assert.Equal(report.ScenarioCount, report.SuccessfulScenarios);
         Assert.Equal(0, report.GenerationErrorCount);
+        Assert.Equal(PriorityScenarioCases().Count, report.PriorityScenarios.Count);
+        Assert.All(report.Scenarios.SelectMany(result => result.Sessions).SelectMany(session => session.Exercises), exercise =>
+        {
+            Assert.True(exercise.RestSeconds > 0, $"{exercise.ExerciseId} must expose its prescribed rest for duration review.");
+            Assert.InRange(exercise.TargetRepetitionsInReserve ?? -1m, 0m, 5m);
+            Assert.False(string.IsNullOrWhiteSpace(exercise.ProgressionRule));
+            Assert.False(string.IsNullOrWhiteSpace(exercise.SelectionRationale));
+            Assert.Null(exercise.TargetLoadKg); // This matrix has no historical load references.
+        });
+        Assert.All(report.PriorityScenarios, result =>
+        {
+            Assert.True(result.Succeeded, $"{result.ScenarioId}: {string.Join(" | ", result.Errors)}");
+            Assert.Contains(result.ExpectedExerciseId, result.SelectedExerciseIds);
+            Assert.NotNull(result.MaximumEstimatedMinutes);
+            Assert.True(result.MaximumEstimatedMinutes <= result.RequestedDurationMinutes,
+                $"{result.ScenarioId} exceeded its {result.RequestedDurationMinutes}-minute budget.");
+            Assert.Contains(result.EffectiveSetsPerWeek.Values, sets => sets > 0m);
+        });
         Assert.Equal(report.CatalogTotal, report.CatalogApproved);
         Assert.Equal(0, report.CatalogPending);
         Assert.Equal(0, report.CatalogRejected);
@@ -565,6 +601,98 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
     }
 
 
+    private static IReadOnlyList<RealCatalogPriorityScenarioCase> PriorityScenarioCases() =>
+    [
+        new("priority-calves-fullgym-90", "FullGym", TrainingGoal.Hypertrophy, TrainingExperience.Advanced,
+            TrainingProgramSplit.FullBody, [DayOfWeek.Monday, DayOfWeek.Thursday], 90,
+            TrainingMuscleGroup.Calves, 3, "machine-calf-raise"),
+        new("priority-calves-bandsonly-90", "BandsOnly", TrainingGoal.Hypertrophy, TrainingExperience.Beginner,
+            TrainingProgramSplit.FullBody, [DayOfWeek.Monday, DayOfWeek.Thursday], 90,
+            TrainingMuscleGroup.Calves, 3, "bodyweight-calf-raise"),
+        new("priority-calves-nocables-60", "NoCableOrMachines", TrainingGoal.Hypertrophy, TrainingExperience.Intermediate,
+            TrainingProgramSplit.FullBody, [DayOfWeek.Monday, DayOfWeek.Wednesday, DayOfWeek.Friday], 60,
+            TrainingMuscleGroup.Calves, 3, "bodyweight-calf-raise")
+    ];
+
+    private static RealCatalogPriorityScenarioResult GeneratePriorityScenario(
+        RealCatalogPriorityScenarioCase scenario,
+        IReadOnlyList<RealCatalogScenarioProfile> profiles,
+        IReadOnlyList<TrainingExerciseCandidate> candidates)
+    {
+        var profile = profiles.Single(item => item.Name == scenario.EquipmentProfile);
+        var request = new TrainingProgramGenerationRequest(
+            scenario.Goal,
+            scenario.Experience,
+            new DateOnly(2026, 11, 16),
+            4,
+            scenario.Days,
+            scenario.DurationMinutes,
+            profile.AvailableEquipment,
+            profile.ExcludedExerciseIds,
+            [new TrainingMuscleVolumeTarget(scenario.Muscle, Priority: scenario.Priority)],
+            false,
+            scenario.Split);
+        var generated = TrainingProgramGenerator.Generate(request, candidates);
+        var sessions = generated.Prescription?.Sessions ?? [];
+        var effectiveSetsPerWeek = sessions.GroupBy(session => session.WeekNumber)
+            .ToDictionary(week => week.Key, week =>
+            {
+                var volume = TrainingProgramVolumeAllocator.CalculateEffectiveVolume(week);
+                return volume.TryGetValue(scenario.Muscle, out var sets) ? sets : 0m;
+            });
+        var selectedExerciseIds = sessions.SelectMany(session => session.Exercises)
+            .Select(exercise => exercise.ExerciseId)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToArray();
+        var sessionDetails = sessions.Select(session => new RealCatalogSessionResult(
+            session.WeekNumber,
+            session.Day.ToString(),
+            session.Title,
+            session.EstimatedDurationMinutes,
+            session.Exercises.Select(exercise => new RealCatalogExerciseResult(
+                exercise.ExerciseId,
+                exercise.CatalogVersion,
+                exercise.ExerciseNameSnapshot,
+                exercise.Order,
+                exercise.Sets,
+                exercise.MinRepetitions,
+                exercise.MaxRepetitions,
+                exercise.TargetRepetitionsInReserve,
+                exercise.RestSeconds,
+                exercise.ProgressionRule.ToString(),
+                exercise.SelectionRationale,
+                exercise.PrimaryMuscleGroups.Select(muscle => muscle.ToString()).ToArray(),
+                exercise.SecondaryMuscleGroups.Select(muscle => muscle.ToString()).ToArray(),
+                exercise.SmallestLoadIncrementKg,
+                exercise.MaximumLoadIncreasePercent,
+                exercise.WarmupSets,
+                exercise.WarmupNote,
+                exercise.TargetLoadKg,
+                exercise.LoadBasis)).ToArray()))
+            .ToArray();
+
+        return new RealCatalogPriorityScenarioResult(
+            scenario.ScenarioId,
+            scenario.EquipmentProfile,
+            profile.AvailableEquipment,
+            scenario.Goal.ToString(),
+            scenario.Experience.ToString(),
+            scenario.Split.ToString(),
+            scenario.Days.Count,
+            scenario.DurationMinutes,
+            scenario.Muscle.ToString(),
+            scenario.Priority,
+            scenario.ExpectedExerciseId,
+            generated.Succeeded,
+            generated.Errors.ToArray(),
+            sessions.Count == 0 ? null : sessions.Max(session => session.EstimatedDurationMinutes),
+            generated.Prescription?.QualityReport?.Warnings ?? [],
+            selectedExerciseIds,
+            effectiveSetsPerWeek,
+            sessionDetails);
+    }
+
     private static bool HasCompatibleVerticalPull(
         IReadOnlyCollection<TrainingExerciseCandidate> candidates,
         RealCatalogScenarioResult scenario)
@@ -620,6 +748,18 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
             new("RestrictedWithExclusions", ["barbell", "dumbbell", "bench", "pull_up_bar", "kettlebell", "bodyweight"], excludedFallbacks)
         ];
     }
+
+    private sealed record RealCatalogPriorityScenarioCase(
+        string ScenarioId,
+        string EquipmentProfile,
+        TrainingGoal Goal,
+        TrainingExperience Experience,
+        TrainingProgramSplit Split,
+        IReadOnlyList<DayOfWeek> Days,
+        int DurationMinutes,
+        TrainingMuscleGroup Muscle,
+        int Priority,
+        string ExpectedExerciseId);
 
     private sealed record RealCatalogScenarioProfile(
         string Name,
@@ -683,12 +823,24 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
 
     private sealed record RealCatalogExerciseResult(
         string ExerciseId,
+        string CatalogVersion,
         string ExerciseName,
+        int Order,
         int Sets,
         int MinRepetitions,
         int MaxRepetitions,
+        decimal? TargetRepetitionsInReserve,
+        int RestSeconds,
+        string ProgressionRule,
+        string SelectionRationale,
         IReadOnlyList<string> PrimaryMuscles,
-        IReadOnlyList<string> SecondaryMuscles);
+        IReadOnlyList<string> SecondaryMuscles,
+        decimal? SmallestLoadIncrementKg,
+        decimal? MaximumLoadIncreasePercent,
+        int? WarmupSets,
+        string? WarmupNote,
+        decimal? TargetLoadKg,
+        string? LoadBasis);
 
     private sealed record RealCatalogCandidateDiagnostic(
         string ExerciseId,
@@ -710,6 +862,26 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         string Difficulty,
         string Equipment);
 
+    private sealed record RealCatalogPriorityScenarioResult(
+        string ScenarioId,
+        string EquipmentProfile,
+        IReadOnlyList<string> AvailableEquipment,
+        string Goal,
+        string Experience,
+        string Split,
+        int TrainingDaysPerWeek,
+        int RequestedDurationMinutes,
+        string PrioritizedMuscle,
+        int Priority,
+        string ExpectedExerciseId,
+        bool Succeeded,
+        IReadOnlyList<string> Errors,
+        int? MaximumEstimatedMinutes,
+        IReadOnlyList<string> Warnings,
+        IReadOnlyList<string> SelectedExerciseIds,
+        IReadOnlyDictionary<int, decimal> EffectiveSetsPerWeek,
+        IReadOnlyList<RealCatalogSessionResult> Sessions);
+
     private sealed record RealCatalogEvaluationReport(
         string SchemaVersion,
         DateTimeOffset GeneratedAt,
@@ -729,5 +901,6 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         int SuccessfulScenarios,
         int GenerationErrorCount,
         int QualityWarningCount,
-        IReadOnlyList<RealCatalogScenarioResult> Scenarios);
+        IReadOnlyList<RealCatalogScenarioResult> Scenarios,
+        IReadOnlyList<RealCatalogPriorityScenarioResult> PriorityScenarios);
 }
