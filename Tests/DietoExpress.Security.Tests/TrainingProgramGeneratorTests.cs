@@ -654,8 +654,35 @@ public sealed class TrainingProgramGeneratorTests
         Assert.Equal(2, weekOneQuads.PrimaryFrequencySessions);
         // The ramp adds at most one set per muscle in the last week.
         Assert.InRange(weekFourQuads.EstimatedEffectiveSets - weekThreeQuads.EstimatedEffectiveSets, 0m, 1m);
-        Assert.DoesNotContain(report.Warnings, warning =>
-            warning.Contains("Quadriceps alcanza", StringComparison.Ordinal));
+        // Target-dose warnings are rebuilt after the introductory ramp. A warning is expected
+        // only when the final prescribed effective dose is below the beginner range (8–12),
+        // and it must report that final dose rather than the allocator's pre-ramp value.
+        foreach (var weekNumber in Enumerable.Range(1, 4))
+        {
+            var weeklyQuads = report.WeeklyMuscleVolumes.Single(week => week.WeekNumber == weekNumber)
+                .Muscles.Single(muscle => muscle.MuscleGroup == TrainingMuscleGroup.Quadriceps);
+            var warnings = report.Warnings.Where(warning =>
+                warning.StartsWith($"Semana {weekNumber}: Quadriceps alcanza ", StringComparison.Ordinal)).ToArray();
+
+            if (weeklyQuads.EstimatedEffectiveSets < 8m)
+            {
+                var warning = Assert.Single(warnings);
+                var formattedSets = weeklyQuads.EstimatedEffectiveSets.ToString(
+                    "0.##", System.Globalization.CultureInfo.CurrentCulture);
+                Assert.Contains(
+                    $"alcanza {formattedSets} series con estímulo efectivo",
+                    warning,
+                    StringComparison.Ordinal);
+                if (weekNumber <= 2)
+                    Assert.Contains("rampa introductoria", warning, StringComparison.OrdinalIgnoreCase);
+                else
+                    Assert.Contains("volumen final queda por debajo", warning, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Empty(warnings);
+            }
+        }
         Assert.DoesNotContain(report.Warnings, warning =>
             warning.Contains("volumen efectivo", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(report.Warnings, warning => warning.Contains("Adductors", StringComparison.Ordinal));

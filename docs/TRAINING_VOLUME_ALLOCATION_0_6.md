@@ -363,3 +363,7 @@ La prioridad se aplica a la musculatura principal declarada del accesorio; no co
 ## Diagnóstico de dosis sobre la prescripción final — 30/11/2026
 
 Los avisos de objetivos semanales deben calcularse después de aplicar la rampa de volumen y cualquier descarga planificada. Antes se reutilizaban los avisos del asignador, calculados sobre las series previas a la rampa; por ejemplo, una prioridad explícita de gemelos podía mostrar 10 series en la advertencia aunque la prescripción final tuviera 8 en las semanas introductorias. Ahora el generador recalcula cobertura y dosis efectiva a partir de las sesiones finales. Las semanas introductorias identifican que la reducción es deliberada; una descarga planificada no se etiqueta como déficit ordinario. La matriz de prioridad comprueba que cada aviso coincide con las series efectivas finales y que el presupuesto sigue respetándose.
+
+### Regresión del informe final de dosis — 30/11/2026
+
+`QualityReportCalculatesEffectiveVolumeAndFrequencyByWeek` comprueba semana por semana la dosis efectiva que queda después de la rampa: si está por debajo del mínimo orientativo, debe existir exactamente un aviso con el número final de series; si alcanza el mínimo, no debe aparecer. En las semanas introductorias el aviso identifica expresamente la rampa. Así se evita volver a comparar el informe final con cifras provisionales del asignador calculadas antes de modificar las series.
