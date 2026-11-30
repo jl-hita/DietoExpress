@@ -35,7 +35,7 @@ La política global emite una propuesta reactiva solo si los tres últimos regis
 - RPE global de sesión >= 9/10;
 - menos del 80 % de series completadas, únicamente si el motivo es Fatigue o no se indicó un motivo externo.
 
-Un registro afectado por enfermedad no cuenta como sesión estresada. Las series omitidas por falta de tiempo, material, motivación u otro motivo externo no cuentan como segundo tipo de señal. Dolor nuevo o creciente tiene prioridad y devuelve pausa/revisión del ejercicio afectado, no una descarga.
+Un registro afectado por enfermedad no cuenta como sesión estresada. Las series omitidas por falta de tiempo, material, motivación u otro motivo externo no cuentan como segundo tipo de señal. La misma exclusión se aplica al recuento de recuperaciones insuficientes repetidas: una sesión marcada por enfermedad no puede aportar la segunda señal que dispara la revisión automática del estrés. Dolor nuevo o creciente tiene prioridad y devuelve pausa/revisión del ejercicio afectado, no una descarga.
 
 La política emite `ProposeDeload`; el aplicador la ejecuta automáticamente solo si no se aplicó otra descarga en los 28 días anteriores. Aplica la mitad de series (redondeo conservador, mínimo una), RIR +2 y desactiva la progresión durante los próximos siete días. Solo toca sesiones futuras, planificadas y sin registro dentro de esa ventana (máximo 14); si no cambia ninguna, la propuesta queda pendiente. La aplicación queda auditada como automática, visible y reversible por el profesional.
 

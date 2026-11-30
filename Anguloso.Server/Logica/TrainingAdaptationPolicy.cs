@@ -47,8 +47,10 @@ public static class TrainingAdaptationPolicy
                 "Se completó menos del 80 % de las series planificadas. No aumentes la carga; revisa con tu profesional si influyeron fatiga, técnica, dolor, descansos o una planificación excesiva.");
 
         var recent = recentFeedback.TakeLast(3).ToArray();
+        // Illness-affected sessions are not evidence of training-related accumulated stress.
         var insufficientRecoveryCount = recent.Count(x =>
-            x.Recovery is TrainingRecoveryRating.Insufficient);
+            x.Recovery is TrainingRecoveryRating.Insufficient &&
+            x.NonCompletionReason is not TrainingNonCompletionReason.Illness);
 
         if (insufficientRecoveryCount >= 2)
             return Decision(TrainingAdaptationAction.ReviewAndReduceTrainingStress,

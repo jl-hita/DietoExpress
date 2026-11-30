@@ -91,6 +91,21 @@ public sealed class TrainingAdaptationPolicyTests
         Assert.Equal(TrainingAdaptationAction.ReviewAndReduceTrainingStress, result.Action);
     }
 
+    [Fact]
+    public void IllnessRelatedInsufficientRecoveryDoesNotCombineWithOneTrainingRelatedSignal()
+    {
+        var result = TrainingAdaptationPolicy.Evaluate([
+            new TrainingSessionFeedback(TrainingSessionOutcome.Completed, TrainingNonCompletionReason.Illness,
+                Recovery: TrainingRecoveryRating.Insufficient, SessionRpe: 6),
+            new TrainingSessionFeedback(TrainingSessionOutcome.Completed,
+                Recovery: TrainingRecoveryRating.Insufficient, SessionRpe: 6),
+            new TrainingSessionFeedback(TrainingSessionOutcome.Completed,
+                Recovery: TrainingRecoveryRating.Good, SessionRpe: 6)
+        ]);
+
+        Assert.Equal(TrainingAdaptationAction.NoChange, result.Action);
+    }
+
     [Theory]
     [InlineData(TrainingNonCompletionReason.Time)]
     [InlineData(TrainingNonCompletionReason.Equipment)]
