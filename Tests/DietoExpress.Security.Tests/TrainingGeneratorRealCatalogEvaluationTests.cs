@@ -526,6 +526,33 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
                 $"{result.ScenarioId} exceeded its {result.RequestedDurationMinutes}-minute budget.");
             Assert.Contains(result.EffectiveSetsPerWeek.Values, sets => sets > 0m);
         });
+
+        var expectedMinimumByScenario = PriorityScenarioCases()
+            .ToDictionary(scenario => scenario.ScenarioId, scenario => scenario.ExpectedMinimumEffectiveSets, StringComparer.Ordinal);
+        foreach (var result in report.PriorityScenarios)
+        {
+            Assert.Equal(expectedMinimumByScenario[result.ScenarioId], result.MinimumExpectedEffectiveSets);
+            foreach (var (week, effectiveSets) in result.EffectiveSetsPerWeek)
+            {
+                var deficitWarning = result.Warnings.FirstOrDefault(warning =>
+                    warning.StartsWith($"Semana {week}: {result.PrioritizedMuscle} alcanza ", StringComparison.Ordinal));
+                if (effectiveSets < result.MinimumExpectedEffectiveSets)
+                {
+                    Assert.NotNull(deficitWarning);
+                    Assert.True(deficitWarning!.Contains(
+                        $"{effectiveSets.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} series",
+                        StringComparison.Ordinal),
+                        $"{result.ScenarioId}, week {week}: warning must report the final {effectiveSets:0.##} effective sets.");
+                    if (week <= 2)
+                        Assert.True(deficitWarning.Contains("rampa introductoria", StringComparison.OrdinalIgnoreCase),
+                            $"{result.ScenarioId}, week {week}: introductory ramp must be identified in the warning.");
+                }
+                else
+                {
+                    Assert.Null(deficitWarning);
+                }
+            }
+        }
         Assert.Equal(report.CatalogTotal, report.CatalogApproved);
         Assert.Equal(0, report.CatalogPending);
         Assert.Equal(0, report.CatalogRejected);
@@ -605,13 +632,13 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
     [
         new("priority-calves-fullgym-90", "FullGym", TrainingGoal.Hypertrophy, TrainingExperience.Advanced,
             TrainingProgramSplit.FullBody, [DayOfWeek.Monday, DayOfWeek.Thursday], 90,
-            TrainingMuscleGroup.Calves, 3, "machine-calf-raise"),
+            TrainingMuscleGroup.Calves, 3, 18, "machine-calf-raise"),
         new("priority-calves-bandsonly-90", "BandsOnly", TrainingGoal.Hypertrophy, TrainingExperience.Beginner,
             TrainingProgramSplit.FullBody, [DayOfWeek.Monday, DayOfWeek.Thursday], 90,
-            TrainingMuscleGroup.Calves, 3, "bodyweight-calf-raise"),
+            TrainingMuscleGroup.Calves, 3, 14, "bodyweight-calf-raise"),
         new("priority-calves-nocables-60", "NoCableOrMachines", TrainingGoal.Hypertrophy, TrainingExperience.Intermediate,
             TrainingProgramSplit.FullBody, [DayOfWeek.Monday, DayOfWeek.Wednesday, DayOfWeek.Friday], 60,
-            TrainingMuscleGroup.Calves, 3, "bodyweight-calf-raise")
+            TrainingMuscleGroup.Calves, 3, 17, "bodyweight-calf-raise")
     ];
 
     private static RealCatalogPriorityScenarioResult GeneratePriorityScenario(
@@ -683,6 +710,7 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
             scenario.DurationMinutes,
             scenario.Muscle.ToString(),
             scenario.Priority,
+            scenario.ExpectedMinimumEffectiveSets,
             scenario.ExpectedExerciseId,
             generated.Succeeded,
             generated.Errors.ToArray(),
@@ -759,6 +787,7 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         int DurationMinutes,
         TrainingMuscleGroup Muscle,
         int Priority,
+        int ExpectedMinimumEffectiveSets,
         string ExpectedExerciseId);
 
     private sealed record RealCatalogScenarioProfile(
@@ -873,6 +902,7 @@ public sealed class TrainingGeneratorRealCatalogEvaluationTests
         int RequestedDurationMinutes,
         string PrioritizedMuscle,
         int Priority,
+        int MinimumExpectedEffectiveSets,
         string ExpectedExerciseId,
         bool Succeeded,
         IReadOnlyList<string> Errors,

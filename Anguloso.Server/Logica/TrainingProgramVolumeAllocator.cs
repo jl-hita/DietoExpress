@@ -245,6 +245,89 @@ public static class TrainingProgramVolumeAllocator
     }
 
     /// <summary>
+    /// Rebuilds target-dose diagnostics from the final prescription, after the block ramp or deload
+    /// has changed working sets. Allocation-time warnings are provisional and must not be attached
+    /// to a different, later prescription.
+    /// </summary>
+    public static IReadOnlyList<string> AnalyzeFinalTargetWarnings(
+        IReadOnlyList<TrainingSessionPrescription> sessions,
+        TrainingGoal goal,
+        TrainingExperience experience,
+        IReadOnlyList<TrainingMuscleVolumeTarget>? preferences,
+        int maximumSessionDurationMinutes,
+        bool isDeload,
+        bool continuesPreviousBlock)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        if (maximumSessionDurationMinutes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maximumSessionDurationMinutes));
+        if (sessions.Count == 0)
+            return Array.Empty<string>();
+
+        var sessionsPerWeek = sessions.GroupBy(session => session.WeekNumber)
+            .Select(group => group.Count())
+            .DefaultIfEmpty(3)
+            .Max();
+        var defaultVolumeTimeFactor = goal == TrainingGoal.Hypertrophy
+            ? 1m
+            : DefaultVolumeTimeFactor(sessionsPerWeek, maximumSessionDurationMinutes);
+        var targets = BuildTargets(goal, experience, preferences, sessionsPerWeek, maximumSessionDurationMinutes);
+        var warnings = new List<string>();
+        var explicitTargetMuscles = (preferences ?? Array.Empty<TrainingMuscleVolumeTarget>())
+            .Where(preference => preference.TargetWeeklyPrimarySets is not null)
+            .Select(preference => preference.MuscleGroup)
+            .ToHashSet();
+        var hasDefaultTargetMuscles = sessions.SelectMany(session => session.Exercises)
+            .SelectMany(exercise => exercise.PrimaryMuscleGroups)
+            .Any(muscle => !explicitTargetMuscles.Contains(muscle));
+        if (defaultVolumeTimeFactor < 1m && hasDefaultTargetMuscles)
+            warnings.Add($"Los objetivos predeterminados de series se ajustan de forma conservadora al tiempo semanal disponible ({sessionsPerWeek} sesiones × {maximumSessionDurationMinutes} min; factor {defaultVolumeTimeFactor:0.##}). Es una heurística de planificación, no una dosis fisiológica establecida por ACSM; los objetivos explícitos del profesional no se reducen.");
+
+        var durationWeeks = sessions.Max(session => session.WeekNumber);
+        foreach (var weekGroup in sessions.GroupBy(session => session.WeekNumber).OrderBy(group => group.Key))
+        {
+            var week = weekGroup.Key;
+            var weekSessions = weekGroup.ToArray();
+            var stimulatedMuscles = weekSessions.SelectMany(session => session.Exercises)
+                .SelectMany(exercise => TrainingExerciseStimulus.GetEffectiveMuscles(
+                    exercise.ExerciseId, exercise.PrimaryMuscleGroups, exercise.SecondaryMuscleGroups))
+                .ToHashSet();
+            var effectiveVolume = CalculateEffectiveVolume(weekSessions);
+
+            foreach (var muscle in targets.Keys.OrderBy(value => value))
+            {
+                if (!stimulatedMuscles.Contains(muscle))
+                {
+                    warnings.Add($"Semana {week}: el plan final no incluye ningún ejercicio con estímulo efectivo para {muscle}; puede existir un candidato en el catálogo, pero no se ha seleccionado dentro de los límites de material, experiencia, exclusiones, tiempo y equilibrio. No se inventa cobertura a partir de una participación incidental.");
+                    continue;
+                }
+
+                // A planned deload deliberately lowers dose; the deload explanation is more useful
+                // than reporting its temporary reduction as an ordinary target deficit.
+                if (isDeload)
+                    continue;
+
+                var target = targets[muscle];
+                var achieved = effectiveVolume.GetValueOrDefault(muscle);
+                var tolerance = GetTargetTolerance(goal, experience, preferences, muscle);
+                var minimum = Math.Max(0m, target - tolerance);
+                if (achieved + 0.001m >= minimum)
+                    continue;
+
+                var introductoryRamp = !continuesPreviousBlock && durationWeeks >= 4 &&
+                    ((goal == TrainingGoal.Hypertrophy && week <= 2) ||
+                     (goal == TrainingGoal.Strength && week == 1));
+                var explanation = introductoryRamp
+                    ? " La rampa introductoria del bloque reduce deliberadamente el volumen de esta semana; el cálculo refleja las series finales."
+                    : " El volumen final queda por debajo del rango orientativo. No se añaden series automáticamente; revisa si conviene ajustar disponibilidad, material, split o prioridad con el profesional.";
+                warnings.Add($"Semana {week}: {muscle} alcanza {achieved:0.##} series con estímulo efectivo frente al rango orientativo {minimum:0.##}–{target + tolerance:0.##}.{explanation}");
+            }
+        }
+
+        return warnings.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>
     /// Shared per-exercise working-set ceiling for generation and feedback-based volume increases.
     /// Strength uses three sets per exercise; other goals retain the five-set product ceiling.
     /// </summary>

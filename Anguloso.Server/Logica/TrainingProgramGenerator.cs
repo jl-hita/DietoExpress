@@ -307,11 +307,19 @@ public static class TrainingProgramGenerator
                     : null
             }.Where(warning => warning is not null).Select(warning => warning!).ToArray()
             : Array.Empty<string>();
+        var finalVolumeWarnings = TrainingProgramVolumeAllocator.AnalyzeFinalTargetWarnings(
+            prescribedSessions,
+            request.Goal,
+            request.Experience,
+            request.MuscleVolumeTargets,
+            request.MaximumSessionDurationMinutes,
+            request.IsDeload,
+            request.ContinuesPreviousBlock);
         plan = plan with
         {
             QualityReport = qualityReport with
             {
-                Warnings = qualityReport.Warnings.Concat(selectionWarnings).Concat(allocation.Warnings).Concat(deloadWarnings).Distinct(StringComparer.Ordinal).ToArray()
+                Warnings = qualityReport.Warnings.Concat(selectionWarnings).Concat(finalVolumeWarnings).Concat(deloadWarnings).Distinct(StringComparer.Ordinal).ToArray()
             }
         };
         var validationErrors = TrainingPrescriptionValidator.Validate(plan);
