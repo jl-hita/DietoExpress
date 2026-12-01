@@ -214,6 +214,38 @@ public sealed class TrainingProgramVolumeAllocatorTests
     }
 
     [Fact]
+    public void ExplicitPriorityAccessoryReceivesAvailableVolumeBeforeNonPriorityCompound()
+    {
+        var session = Session(
+            new TrainingExercisePrescription(
+                "bench-press", "v1", "Press banca", 1, 2, 8, 12, 2m, 120,
+                TrainingProgressionRule.DoubleProgression, "test",
+                [TrainingMuscleGroup.Chest], []),
+            new TrainingExercisePrescription(
+                "machine-calf-raise", "v1", "Elevación de gemelos en máquina", 2, 2, 10, 15, 2m, 90,
+                TrainingProgressionRule.DoubleProgression, "test",
+                [TrainingMuscleGroup.Calves], []));
+
+        var result = TrainingProgramVolumeAllocator.Allocate(
+            [session],
+            TrainingGoal.Hypertrophy,
+            TrainingExperience.Advanced,
+            [new TrainingMuscleVolumeTarget(TrainingMuscleGroup.Calves, Priority: 3)],
+            15,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "machine-calf-raise" });
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Errors));
+        var exercises = result.Sessions.Single().Exercises.ToDictionary(
+            exercise => exercise.ExerciseId, StringComparer.OrdinalIgnoreCase);
+
+        // Only one additional set fits. The explicitly prioritized calf exercise gets it;
+        // the non-prioritized bench remains at its base dose.
+        Assert.Equal(2, exercises["bench-press"].Sets);
+        Assert.Equal(3, exercises["machine-calf-raise"].Sets);
+        Assert.InRange(result.Sessions.Single().EstimatedDurationMinutes, 1, 15);
+    }
+
+    [Fact]
     public void MissingDirectCalfWorkIsReportedInsteadOfDroppingItsDefaultTarget()
     {
         var session = Session(new TrainingExercisePrescription(

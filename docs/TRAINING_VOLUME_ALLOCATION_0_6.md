@@ -367,3 +367,10 @@ Los avisos de objetivos semanales deben calcularse después de aplicar la rampa 
 ### Regresión del informe final de dosis — 30/11/2026
 
 `QualityReportCalculatesEffectiveVolumeAndFrequencyByWeek` comprueba semana por semana la dosis efectiva que queda después de la rampa: si está por debajo del mínimo orientativo, debe existir exactamente un aviso con el número final de series; si alcanza el mínimo, no debe aparecer. En las semanas introductorias el aviso identifica expresamente la rampa. Así se evita volver a comparar el informe final con cifras provisionales del asignador calculadas antes de modificar las series.
+
+
+### Asignación de series con prioridad profesional explícita — 01/12/2026
+
+La prioridad profesional no debe limitarse a decidir qué accesorio entra en la sesión: también debe influir en qué ejercicio recibe las series adicionales cuando el tiempo disponible obliga a elegir. El asignador da precedencia a ejercicios que, según la auditoría explícita de estímulo, entrenan efectivamente el grupo priorizado. Esto puede favorecer un aislamiento útil (por ejemplo, elevación de gemelos) cuando ningún básico proporciona ese estímulo; si un básico sí entrena de forma relevante el músculo priorizado, conserva esa opción. Los ejercicios no priorizados mantienen el orden habitual: básicos antes que accesorios.
+
+La prioridad no añade tiempo ni volumen por la fuerza: siguen vigentes el presupuesto de sesión, el máximo de series por ejercicio, los techos musculares y las restricciones de material, experiencia y exclusiones. Si el objetivo no cabe, el informe mantiene la advertencia con la dosis realmente alcanzada. La prueba `ExplicitPriorityAccessoryReceivesAvailableVolumeBeforeNonPriorityCompound` deja un único set adicional disponible y comprueba que se asigna al accesorio de gemelos priorizado, sin quitar la dosis base del press banca.

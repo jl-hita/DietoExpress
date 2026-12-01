@@ -128,7 +128,7 @@ public static class TrainingProgramVolumeAllocator
                         // The main lift of a strength session takes the weekly volume first, then the other compound
                         // lifts; an accessory only receives extra sets when no compound can still take one
                         // (per-exercise limit, a muscle at its ceiling or session time).
-                        var rank = AllocationRank(exercise, goal, accessoryExerciseIds);
+                        var rank = AllocationRank(exercise, goal, accessoryExerciseIds, preferences);
                         var candidate = new AllocationCandidate(sessionIndex, exerciseIndex, score, localPrimaryVolume, rank);
                         if (best is null ||
                             candidate.Rank > best.Rank ||
@@ -677,8 +677,22 @@ public static class TrainingProgramVolumeAllocator
     }
 
     private static int AllocationRank(
-        TrainingExercisePrescription exercise, TrainingGoal goal, IReadOnlySet<string>? accessoryExerciseIds)
+        TrainingExercisePrescription exercise,
+        TrainingGoal goal,
+        IReadOnlySet<string>? accessoryExerciseIds,
+        IReadOnlyList<TrainingMuscleVolumeTarget>? preferences)
     {
+        // A professional's explicit target must also influence set allocation, not only accessory selection.
+        // Use the reviewed effective-stimulus map so a compound can receive priority when it meaningfully
+        // trains the requested muscle; ordinary compounds remain ahead of ordinary accessories.
+        var effectiveMuscles = TrainingExerciseStimulus.GetEffectiveMuscles(
+            exercise.ExerciseId, exercise.PrimaryMuscleGroups, exercise.SecondaryMuscleGroups);
+        var explicitlyPrioritized = (preferences ?? Array.Empty<TrainingMuscleVolumeTarget>())
+            .Any(preference =>
+                (preference.Priority > 0 || preference.TargetWeeklyPrimarySets is not null) &&
+                effectiveMuscles.Contains(preference.MuscleGroup));
+        if (explicitlyPrioritized) return 3;
+
         if (accessoryExerciseIds is null || accessoryExerciseIds.Contains(exercise.ExerciseId)) return 0;
         return goal == TrainingGoal.Strength && exercise.Order == 1 ? 2 : 1;
     }
