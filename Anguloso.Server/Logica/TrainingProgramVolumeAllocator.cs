@@ -11,18 +11,17 @@ public static class TrainingProgramVolumeAllocator
     private const int MinimumSetsPerExercise = 1;
     private const int MaximumSetsPerExercise = 5;
     private const int MaximumSetsPerExerciseForStrength = 3;
-    // The first lift of a strength session is its main lift: it may reach five sets (3-5 is the usual strength dose
-    // for the lift being trained), while the remaining exercises keep the three-set ceiling.
-    private const int MaximumSetsForStrengthPrimaryLift = 5;
     // A session that uses less than this share of the time the user offered may raise its compound lifts up to the
     // weekly ceiling of the muscles involved (never beyond it).
     private const decimal TimeFillUtilisation = 0.70m;
     // No default allocation takes a muscle beyond this weekly effective volume, whether it is the target of the
     // exercise or a synergist. Only an explicit professional target can go higher.
-    private const decimal AbsoluteWeeklySetCeiling = 20m;
-    // Duration model: reps x 2.5 s + rest between sets + 45 s transition per exercise + 5 min
-    // session overhead (warm-up). It decides how many extra sets fit in a session.
+    public const decimal AbsoluteWeeklySetCeiling = 20m;
+    // Duration model: reps x 2.5 s (both sides when prescribed per side) + 10 s to switch sides per set,
+    // rest between sets + 45 s transition per exercise + 5 min session overhead (warm-up).
+    // These are planning estimates, not measured durations.
     private const decimal SecondsPerRepEstimate = 2.5m;
+    private const int UnilateralSideTransitionSeconds = 10;
     private const int TransitionSecondsPerExercise = 45;
     private const int SessionOverheadMinutes = 5;
     // Non-hypertrophy default targets shrink linearly when weekly time is below 180 min, never
@@ -44,7 +43,8 @@ public static class TrainingProgramVolumeAllocator
         TrainingExperience experience,
         IReadOnlyList<TrainingMuscleVolumeTarget>? preferences,
         int maximumSessionDurationMinutes,
-        IReadOnlySet<string>? accessoryExerciseIds = null)
+        IReadOnlySet<string>? accessoryExerciseIds = null,
+        IReadOnlySet<string>? unilateralExerciseIds = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         var errors = ValidatePreferences(preferences);
@@ -75,7 +75,7 @@ public static class TrainingProgramVolumeAllocator
             {
                 Exercises = session.Exercises.Select(exercise => exercise with
                 {
-                    Sets = Math.Clamp(exercise.Sets, MinimumSetsPerExercise, MaximumSetsFor(exercise, goal, accessoryExerciseIds is not null))
+                    Sets = Math.Clamp(exercise.Sets, MinimumSetsPerExercise, GetMaximumSetsPerExercise(goal))
                 }).ToArray()
             });
         foreach (var week in output.Keys.Select(key => key.WeekNumber).Distinct().Order())
@@ -92,7 +92,7 @@ public static class TrainingProgramVolumeAllocator
             var primaryVolume = CalculateEffectiveVolume(weekSessions);
 
             foreach (var muscle in applicableTargets.Keys.Where(muscle => !stimulatedMuscles.Contains(muscle)))
-                warnings.Add($"Semana {week}: no hay ningún ejercicio disponible con estímulo suficiente para {muscle}; no se inventa cobertura a partir de una participación incidental.");
+                warnings.Add($"Semana {week}: el plan no incluye ningún ejercicio con estímulo efectivo para {muscle}; puede existir un candidato en el catálogo, pero no se ha seleccionado dentro de los límites de material, experiencia, exclusiones, tiempo y equilibrio. No se inventa cobertura a partir de una participación incidental.");
 
             // Greedy allocation chooses the exercise that best addresses the largest remaining
             // normalized muscle deficit, while respecting per-exercise and per-session limits.
@@ -104,13 +104,13 @@ public static class TrainingProgramVolumeAllocator
                 for (var sessionIndex = 0; sessionIndex < weekSessions.Length; sessionIndex++)
                 {
                     var session = weekSessions[sessionIndex];
-                    var duration = EstimateDuration(session);
+                    var duration = EstimateDuration(session, unilateralExerciseIds);
                     for (var exerciseIndex = 0; exerciseIndex < session.Exercises.Count; exerciseIndex++)
                     {
                         var exercise = session.Exercises[exerciseIndex];
-                        if (exercise.Sets >= MaximumSetsFor(exercise, goal, accessoryExerciseIds is not null))
+                        if (exercise.Sets >= GetMaximumSetsPerExercise(goal))
                             continue;
-                        var addedDuration = AdditionalSetSeconds(exercise);
+                        var addedDuration = AdditionalSetSeconds(exercise, unilateralExerciseIds);
                         if (duration + addedDuration > maximumSessionDurationMinutes * 60m)
                             continue;
 
@@ -128,7 +128,7 @@ public static class TrainingProgramVolumeAllocator
                         // The main lift of a strength session takes the weekly volume first, then the other compound
                         // lifts; an accessory only receives extra sets when no compound can still take one
                         // (per-exercise limit, a muscle at its ceiling or session time).
-                        var rank = AllocationRank(exercise, goal, accessoryExerciseIds);
+                        var rank = AllocationRank(exercise, goal, accessoryExerciseIds, preferences);
                         var candidate = new AllocationCandidate(sessionIndex, exerciseIndex, score, localPrimaryVolume, rank);
                         if (best is null ||
                             candidate.Rank > best.Rank ||
@@ -166,15 +166,15 @@ public static class TrainingProgramVolumeAllocator
                     for (var sessionIndex = 0; sessionIndex < weekSessions.Length; sessionIndex++)
                     {
                         var session = weekSessions[sessionIndex];
-                        var duration = EstimateDuration(session);
+                        var duration = EstimateDuration(session, unilateralExerciseIds);
                         if (duration >= limit * TimeFillUtilisation)
                             continue;
                         for (var exerciseIndex = 0; exerciseIndex < session.Exercises.Count; exerciseIndex++)
                         {
                             var exercise = session.Exercises[exerciseIndex];
                             if (accessoryExerciseIds.Contains(exercise.ExerciseId) ||
-                                exercise.Sets >= MaximumSetsFor(exercise, goal, true) ||
-                                duration + AdditionalSetSeconds(exercise) > limit)
+                                exercise.Sets >= GetMaximumSetsPerExercise(goal) ||
+                                duration + AdditionalSetSeconds(exercise, unilateralExerciseIds) > limit)
                                 continue;
                             var tracked = TrainingExerciseStimulus.GetEffectiveMuscles(
                                     exercise.ExerciseId, exercise.PrimaryMuscleGroups, exercise.SecondaryMuscleGroups)
@@ -232,7 +232,7 @@ public static class TrainingProgramVolumeAllocator
             for (var index = 0; index < weekKeys.Length; index++)
             {
                 var session = weekSessions[index];
-                var durationMinutes = (int)Math.Ceiling(EstimateDuration(session) / 60m);
+                var durationMinutes = (int)Math.Ceiling(EstimateDuration(session, unilateralExerciseIds) / 60m);
                 if (durationMinutes > maximumSessionDurationMinutes)
                     return new(sessions, warnings,
                         [$"La asignación de volumen hace que '{session.Title}' requiera {durationMinutes} minutos y supere el límite de {maximumSessionDurationMinutes}."]);
@@ -245,20 +245,94 @@ public static class TrainingProgramVolumeAllocator
     }
 
     /// <summary>
+    /// Rebuilds target-dose diagnostics from the final prescription, after the block ramp or deload
+    /// has changed working sets. Allocation-time warnings are provisional and must not be attached
+    /// to a different, later prescription.
+    /// </summary>
+    public static IReadOnlyList<string> AnalyzeFinalTargetWarnings(
+        IReadOnlyList<TrainingSessionPrescription> sessions,
+        TrainingGoal goal,
+        TrainingExperience experience,
+        IReadOnlyList<TrainingMuscleVolumeTarget>? preferences,
+        int maximumSessionDurationMinutes,
+        bool isDeload,
+        bool continuesPreviousBlock)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        if (maximumSessionDurationMinutes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maximumSessionDurationMinutes));
+        if (sessions.Count == 0)
+            return Array.Empty<string>();
+
+        var sessionsPerWeek = sessions.GroupBy(session => session.WeekNumber)
+            .Select(group => group.Count())
+            .DefaultIfEmpty(3)
+            .Max();
+        var defaultVolumeTimeFactor = goal == TrainingGoal.Hypertrophy
+            ? 1m
+            : DefaultVolumeTimeFactor(sessionsPerWeek, maximumSessionDurationMinutes);
+        var targets = BuildTargets(goal, experience, preferences, sessionsPerWeek, maximumSessionDurationMinutes);
+        var warnings = new List<string>();
+        var explicitTargetMuscles = (preferences ?? Array.Empty<TrainingMuscleVolumeTarget>())
+            .Where(preference => preference.TargetWeeklyPrimarySets is not null)
+            .Select(preference => preference.MuscleGroup)
+            .ToHashSet();
+        var hasDefaultTargetMuscles = sessions.SelectMany(session => session.Exercises)
+            .SelectMany(exercise => exercise.PrimaryMuscleGroups)
+            .Any(muscle => !explicitTargetMuscles.Contains(muscle));
+        if (defaultVolumeTimeFactor < 1m && hasDefaultTargetMuscles)
+            warnings.Add($"Los objetivos predeterminados de series se ajustan de forma conservadora al tiempo semanal disponible ({sessionsPerWeek} sesiones × {maximumSessionDurationMinutes} min; factor {defaultVolumeTimeFactor:0.##}). Es una heurística de planificación, no una dosis fisiológica establecida por ACSM; los objetivos explícitos del profesional no se reducen.");
+
+        var durationWeeks = sessions.Max(session => session.WeekNumber);
+        foreach (var weekGroup in sessions.GroupBy(session => session.WeekNumber).OrderBy(group => group.Key))
+        {
+            var week = weekGroup.Key;
+            var weekSessions = weekGroup.ToArray();
+            var stimulatedMuscles = weekSessions.SelectMany(session => session.Exercises)
+                .SelectMany(exercise => TrainingExerciseStimulus.GetEffectiveMuscles(
+                    exercise.ExerciseId, exercise.PrimaryMuscleGroups, exercise.SecondaryMuscleGroups))
+                .ToHashSet();
+            var effectiveVolume = CalculateEffectiveVolume(weekSessions);
+
+            foreach (var muscle in targets.Keys.OrderBy(value => value))
+            {
+                if (!stimulatedMuscles.Contains(muscle))
+                {
+                    warnings.Add($"Semana {week}: el plan final no incluye ningún ejercicio con estímulo efectivo para {muscle}; puede existir un candidato en el catálogo, pero no se ha seleccionado dentro de los límites de material, experiencia, exclusiones, tiempo y equilibrio. No se inventa cobertura a partir de una participación incidental.");
+                    continue;
+                }
+
+                // A planned deload deliberately lowers dose; the deload explanation is more useful
+                // than reporting its temporary reduction as an ordinary target deficit.
+                if (isDeload)
+                    continue;
+
+                var target = targets[muscle];
+                var achieved = effectiveVolume.GetValueOrDefault(muscle);
+                var tolerance = GetTargetTolerance(goal, experience, preferences, muscle);
+                var minimum = Math.Max(0m, target - tolerance);
+                if (achieved + 0.001m >= minimum)
+                    continue;
+
+                var introductoryRamp = !continuesPreviousBlock && durationWeeks >= 4 &&
+                    ((goal == TrainingGoal.Hypertrophy && week <= 2) ||
+                     (goal == TrainingGoal.Strength && week == 1));
+                var explanation = introductoryRamp
+                    ? " La rampa introductoria del bloque reduce deliberadamente el volumen de esta semana; el cálculo refleja las series finales."
+                    : " El volumen final queda por debajo del rango orientativo. No se añaden series automáticamente; revisa si conviene ajustar disponibilidad, material, split o prioridad con el profesional.";
+                warnings.Add($"Semana {week}: {muscle} alcanza {achieved:0.##} series con estímulo efectivo frente al rango orientativo {minimum:0.##}–{target + tolerance:0.##}.{explanation}");
+            }
+        }
+
+        return warnings.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>
     /// Shared per-exercise working-set ceiling for generation and feedback-based volume increases.
     /// Strength uses three sets per exercise; other goals retain the five-set product ceiling.
     /// </summary>
     public static int GetMaximumSetsPerExercise(TrainingGoal goal) =>
         goal == TrainingGoal.Strength ? MaximumSetsPerExerciseForStrength : MaximumSetsPerExercise;
-
-    /// <summary>
-    /// Ceiling for one exercise. In a generated plan (the generator tells the allocator which exercises are
-    /// accessories) the main lift of a strength session may reach five sets; everything else keeps the shared ceiling.
-    /// </summary>
-    internal static int MaximumSetsFor(TrainingExercisePrescription exercise, TrainingGoal goal, bool generatedPlan) =>
-        generatedPlan && goal == TrainingGoal.Strength && exercise.Order == 1
-            ? MaximumSetsForStrengthPrimaryLift
-            : GetMaximumSetsPerExercise(goal);
 
     public static IReadOnlyDictionary<TrainingMuscleGroup, decimal> CalculateEffectiveVolume(
         IEnumerable<TrainingSessionPrescription> sessions)
@@ -375,8 +449,10 @@ public static class TrainingProgramVolumeAllocator
         BuildTargets(goal, experience, preferences, sessionsPerWeek, maximumSessionDurationMinutes)
             .ToDictionary(pair => pair.Key, pair => pair.Value + GetUpperHeadroom(goal, experience, preferences, pair.Key, pair.Value));
 
-    internal static decimal EstimateDurationSeconds(TrainingSessionPrescription session) =>
-        EstimateDuration(session);
+    internal static decimal EstimateDurationSeconds(
+        TrainingSessionPrescription session,
+        IReadOnlySet<string>? unilateralExerciseIds = null) =>
+        EstimateDuration(session, unilateralExerciseIds);
 
     private static Dictionary<TrainingMuscleGroup, decimal> BuildTargets(
         TrainingGoal goal,
@@ -491,10 +567,10 @@ public static class TrainingProgramVolumeAllocator
 
     /// <summary>
     /// Sets a muscle may receive above its central target (the weekly ceiling is target + headroom). In hypertrophy it
-    /// is the tolerance of the agreed range. Strength and general fitness had none, so their plans stopped at the
-    /// minimum dose however much time the user offered; they now have a margin that only the time fill uses.
-    /// Glutes work in every squat, hinge and single-leg lift and reach any ceiling long before quadriceps and
-    /// hamstrings reach their target, which froze those lifts at two sets: their margin is wider.
+    /// is the tolerance of the agreed range. Strength and general fitness use their goal-specific time-fill margin.
+    /// Glutes are co-primary in many lower-body compounds, but they do not inherit the combined quadriceps and
+    /// hamstrings headroom: that previously let general-fitness glute volume reach 20 despite a 4–6 set target.
+    /// Direct quad/hamstring accessories can fill those muscles without silently multiplying glute volume.
     /// </summary>
     private static bool HasExplicitTarget(IReadOnlyList<TrainingMuscleVolumeTarget>? preferences, TrainingMuscleGroup muscle) =>
         (preferences ?? Array.Empty<TrainingMuscleVolumeTarget>())
@@ -523,12 +599,9 @@ public static class TrainingProgramVolumeAllocator
         // times a week at 4-5 sets). General fitness: up to three times the target and never more than eight sets
         // above it (4 -> 12), enough for three sets of each exercise in a full-body week.
         decimal Headroom(decimal central) => goal == TrainingGoal.Strength ? central : Math.Min(central * 2m, 8m);
-        if (muscle != TrainingMuscleGroup.Glutes)
-            return Headroom(target);
-        // The squat family is bounded by the quadriceps ceiling and the hinge family by the hamstrings ceiling, so
-        // the glutes never need more than both together.
-        var hamstringsTarget = Math.Max(2m, Math.Ceiling(target * 0.75m));
-        return Math.Min(Headroom(target) + hamstringsTarget + Headroom(hamstringsTarget), glutesLimit);
+        // Glutes follow the same goal-specific headroom as other muscles for Strength/GeneralFitness.
+        // Hypertrophy retains its separate, experience-based range above; all paths still respect the absolute ceiling.
+        return Math.Min(Headroom(target), glutesLimit);
     }
 
     private static decimal DefaultVolumeTimeFactor(int sessionsPerWeek, int maximumSessionDurationMinutes)
@@ -564,21 +637,36 @@ public static class TrainingProgramVolumeAllocator
         return errors;
     }
 
-    private static decimal EstimateDuration(TrainingSessionPrescription session)
+    private static decimal EstimateDuration(
+        TrainingSessionPrescription session,
+        IReadOnlySet<string>? unilateralExerciseIds)
     {
         var seconds = SessionOverheadMinutes * 60m;
         foreach (var exercise in session.Exercises)
         {
             var averageRepetitions = (exercise.MinRepetitions + exercise.MaxRepetitions) / 2m;
-            seconds += exercise.Sets * averageRepetitions * SecondsPerRepEstimate;
+            var unilateral = unilateralExerciseIds?.Contains(exercise.ExerciseId) == true;
+            var sideMultiplier = unilateral ? 2m : 1m;
+            seconds += exercise.Sets * averageRepetitions * SecondsPerRepEstimate * sideMultiplier;
+            if (unilateral)
+                seconds += exercise.Sets * UnilateralSideTransitionSeconds;
             seconds += Math.Max(0, exercise.Sets - 1) * exercise.RestSeconds;
             seconds += TransitionSecondsPerExercise;
         }
         return seconds;
     }
 
-    private static decimal AdditionalSetSeconds(TrainingExercisePrescription exercise) =>
-        ((exercise.MinRepetitions + exercise.MaxRepetitions) / 2m) * SecondsPerRepEstimate + exercise.RestSeconds;
+    private static decimal AdditionalSetSeconds(
+        TrainingExercisePrescription exercise,
+        IReadOnlySet<string>? unilateralExerciseIds)
+    {
+        var unilateral = unilateralExerciseIds?.Contains(exercise.ExerciseId) == true;
+        var sideMultiplier = unilateral ? 2m : 1m;
+        var sideTransition = unilateral ? UnilateralSideTransitionSeconds : 0;
+        return ((exercise.MinRepetitions + exercise.MaxRepetitions) / 2m) *
+               SecondsPerRepEstimate * sideMultiplier +
+               sideTransition + exercise.RestSeconds;
+    }
 
     private static string AppendAllocationRationale(string rationale)
     {
@@ -589,8 +677,22 @@ public static class TrainingProgramVolumeAllocator
     }
 
     private static int AllocationRank(
-        TrainingExercisePrescription exercise, TrainingGoal goal, IReadOnlySet<string>? accessoryExerciseIds)
+        TrainingExercisePrescription exercise,
+        TrainingGoal goal,
+        IReadOnlySet<string>? accessoryExerciseIds,
+        IReadOnlyList<TrainingMuscleVolumeTarget>? preferences)
     {
+        // A professional's explicit target must also influence set allocation, not only accessory selection.
+        // Use the reviewed effective-stimulus map so a compound can receive priority when it meaningfully
+        // trains the requested muscle; ordinary compounds remain ahead of ordinary accessories.
+        var effectiveMuscles = TrainingExerciseStimulus.GetEffectiveMuscles(
+            exercise.ExerciseId, exercise.PrimaryMuscleGroups, exercise.SecondaryMuscleGroups);
+        var explicitlyPrioritized = (preferences ?? Array.Empty<TrainingMuscleVolumeTarget>())
+            .Any(preference =>
+                (preference.Priority > 0 || preference.TargetWeeklyPrimarySets is not null) &&
+                effectiveMuscles.Contains(preference.MuscleGroup));
+        if (explicitlyPrioritized) return 3;
+
         if (accessoryExerciseIds is null || accessoryExerciseIds.Contains(exercise.ExerciseId)) return 0;
         return goal == TrainingGoal.Strength && exercise.Order == 1 ? 2 : 1;
     }
